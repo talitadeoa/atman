@@ -31,7 +31,7 @@ export class UIController {
     intensity: 1,
     sensitivity: 1,
     speed: 1,
-    trail: 0.9,
+    trail: 0.62,
     particles: 18000,
     volume: 0.35,
   };
@@ -41,7 +41,7 @@ export class UIController {
   onSettingsChange?: (settings: UISettings, key: keyof UISettings) => void;
   onTogglePause?: () => boolean;
   onToggleMute?: () => boolean;
-  onToggleCamera?: () => boolean;
+  onToggleCamera?: () => void | Promise<void>;
   onFullscreen?: () => void;
 
   private veil = $<HTMLDivElement>('veil');
@@ -92,8 +92,8 @@ export class UIController {
     });
 
     this.camBtn.addEventListener('click', () => {
-      const on = this.onToggleCamera?.() ?? false;
-      this.camBtn.classList.toggle('on', on);
+      // O estado do botão vem do TrackerStatus, não do retorno: a câmera é async.
+      void this.onToggleCamera?.();
     });
 
     $<HTMLButtonElement>('t-full').addEventListener('click', () => this.onFullscreen?.());
@@ -219,6 +219,7 @@ export class UIController {
   setStatus(status: TrackerStatus): void {
     this.stateEl.textContent = status.message || status.state;
     this.fpsEl.textContent = status.fps > 0 ? `${Math.round(status.fps)} fps` : '—';
+    this.camBtn.classList.toggle('on', status.state === 'ready');
     if (status.state === 'denied' || status.state === 'error') {
       this.hudText.textContent = status.message.toLowerCase();
     }

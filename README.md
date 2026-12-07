@@ -6,12 +6,9 @@ dispositivo.
 
 ```bash
 npm install
-npm run assets   # opcional: baixa o modelo e o runtime wasm para uso offline
 npm run dev      # http://localhost:5178
+npm run assets   # opcional: runtime wasm + modelo locais, para uso offline
 ```
-
-`npm run assets` é opcional. Sem ele, o app busca o runtime e o modelo no CDN
-do MediaPipe na primeira execução.
 
 ---
 
@@ -28,35 +25,37 @@ Três modos, um único motor:
 Atalhos: `1` `2` `3` modos · `espaço` pausa · `s` ajustes · `m` som ·
 `f` tela cheia · `c` câmera.
 
+Sem webcam o app entra em **modo ponteiro**: mão aberta por padrão, botão
+esquerdo pressionado = punho, roda do mouse ajusta a profundidade. Toda a
+experiência funciona igual.
+
 ---
 
 ## Arquitetura
 
 ```
-webcam ─▶ HandTracker ──▶ GestureAnalyzer ──▶ HandSample
-             (21 landmarks)   (métricas 0..1)      │
+webcam ─▶ HandTracker ──▶ GestureAnalyzer ──▶ HandSample ──┐
+             (21 landmarks)   (métricas 0..1)              │
+                                                           ▼
+                        BreathingEngine ──────────▶ ForceField
+                                                    │  (ganhos, compressão, giro)
                                                     ▼
-                        BreathingEngine ──────▶ ForceField ──▶ ParticleEngine
-                                                    │              │
-                                                    │              ▼
-                                                    └──────▶ VisualEngine (Points + GLSL)
-                                                    
-                        HandSample ─────────────▶ AudioEngine (Web Audio)
+                                               ParticleEngine ──▶ VisualEngine
+                                                                    (Points + GLSL)
+                        HandSample ─────────────────────────────▶ AudioEngine
 ```
 
 Cada módulo ignora a existência dos outros. O único acoplamento é
-`src/core/types.ts` — `HandSample`, `FieldParams`, `ModeConfig`. Isso é o que
-permite rodar a experiência inteira sem câmera (VirtualHand) ou trocar o
-render por outra coisa.
+`src/core/types.ts`. Trocar o render, o áudio ou o rastreio não afeta o resto.
 
 | Módulo | Responsabilidade |
 | --- | --- |
 | `hands/HandTracker` | câmera, MediaPipe, ciclo de vida das tracks |
 | `hands/GestureAnalyzer` | landmarks → métricas contínuas e suavizadas |
 | `hands/OneEuroFilter` | filtro temporal que preserva movimento rápido |
-| `hands/VirtualHand` | fallback por ponteiro quando não há câmera |
-| `sim/ForceField` | dono dos parâmetros; interpola e modula por gesto |
-| `sim/FlowField` | grade vetorial 3D de ruído, base do movimento orgânico |
+| `hands/VirtualHand` | fallback por ponteiro |
+| `sim/ForceField` | dono dos parâmetros; interpola, modula, acumula giro |
+| `sim/FlowField` | grade vetorial 3D de ruído, com média removida |
 | `sim/ParticleEngine` | integração física, `Float32Array` planos |
 | `render/VisualEngine` | Three.js, shaders, persistência de quadro |
 | `audio/AudioEngine` | drone generativo em Web Audio puro |
@@ -68,37 +67,69 @@ render por outra coisa.
 
 ## As decisões que importam
 
-### 1. Simulação na CPU, não GPGPU
+### 1. O campo tem âncoras, e isso não é preguiça
 
-A alternativa óbvia seria fazer a física em fragment shaders com ping-pong de
-float textures: escala para 500k partículas com custo desprezível. Escolhi o
-contrário, e o motivo não é performance — é que os modos precisam ser *o mesmo
-motor com parâmetros diferentes*.
+Cada partícula nasce numa posição (`homeBuf`) e uma mola forte a mantém ali.
+Forças e ruído só a **deslocam localmente**.
 
-Com GPGPU, "massa", "amortecimento" e "vórtice" viram uniformes opacos dentro de
-um shader monolítico. Ajustar o comportamento de um modo exige mexer no shader,
-não no preset. Na CPU, `ForceField` expõe dez números legíveis e o preset é
-literalmente um objeto em `state/modes.ts`.
+Cheguei nisso depois de ver o sistema degenerar três vezes, cada uma de um jeito
+diferente:
 
-O preço é o teto de partículas: ~20k a 60fps. O que se compensa de duas formas —
-`Float32Array` planos, sem alocação e sem acesso a objeto no laço (todos os
-ganhos são copiados para variáveis locais antes de iterar), e densidade visual
-vinda de blending aditivo, que faz 20k sprites parecerem 200k.
+- atrator pontual + atrito → **colapso num único pixel** (não existe órbita
+  estável num sistema amortecido);
+- vórtice com termo de cone → **anel fino** (esfera ∩ cone = circunferência);
+- advecção pura → **filamento** (trajetórias convergem para as variedades
+  invariantes do flow field).
 
-### 2. Rastro em vez de bloom
+Um sistema de partículas livre não faz uma nebulosa: ele encontra o atrator que
+a matemática permitir. Com âncora, a topologia é estável por construção, e o
+deslocamento provocado pelo gesto é o que dá vida — sem poder destruir a forma.
 
-`UnrealBloomPass` exige `EffectComposer`, que limpa o framebuffer a cada frame.
-Limpar o framebuffer é exatamente o que mata a sensação de nebulosa.
+`ANCHOR_STIFFNESS` (em `ParticleEngine.ts`) é o único botão que decide entre
+"nebulosa viva" (≈3.5) e "equação diferencial à solta" (≈0.5).
 
-A cada frame: um quad preto com opacidade baixa cobre o quadro anterior, então
-as partículas são desenhadas aditivamente por cima. O resultado são trilhas que
-desbotam devagar — partículas rápidas desenham arcos, partículas paradas
-acumulam em núcleos luminosos. Custo: uma passada de quad. Efeito colateral
-melhor que bloom: o campo ganha memória.
+### 2. Compressão e giro são pose, não força
 
-`renderer.autoClear = false` e `setTrail()` controlam a opacidade do fade.
+O punho fechado comprime o campo inteiro por um **uniform de escala radial no
+vertex shader**; o giro é um **ângulo acumulado**, também no shader. Nenhum dos
+dois é força.
 
-### 3. Gesto é métrica contínua, nunca classificação
+Isso resolve a metáfora exata do instrumento: apertar a mão não puxa partículas
+para um ponto, **encolhe o objeto** preservando sua estrutura. E porque ângulo e
+escala não injetam energia, não há como eu ganhar ou perder energia com o tempo.
+
+A compressão é aplicada com mola criticamente amortecida (`ForceField.update`),
+então o punho fecha como um músculo, com um resto de inércia, em vez de saltar.
+
+### 3. Difusão: o termo que impede o campo de virar fio
+
+Ruído branco por partícula (`DIFFUSION_BASE`) é o único termo que **destrói**
+estrutura. Sem ele, qualquer campo vetorial organizado converge para filamentos
+em segundos. Com ele, a mesma nuvem preenche volume e lê como gás. Um LCG inteiro
+de 4 operações por partícula faz isso sem alocar — `Math.random()` 33 mil vezes
+por quadro custaria mais que a física inteira.
+
+### 4. Flow field com média zero
+
+A grade de ruído é gerada a cada ~140 ms e a **média vetorial é subtraída** antes
+de ser usada. Sem isso, uma amostra finita de ruído tem direção preferencial e a
+nuvem inteira deriva como se houvesse vento constante — o que, com rastro longo,
+vira um borrão fora de centro.
+
+### 5. Rastro em vez de bloom
+
+`UnrealBloomPass` exige `EffectComposer`, que limpa o framebuffer a cada quadro —
+exatamente o que mata a sensação de nebulosa.
+
+A cada frame: um quad preto com opacidade baixa cobre o quadro anterior, e as
+partículas são desenhadas aditivamente por cima. Partículas rápidas desenham
+arcos, partículas lentas acumulam em núcleos luminosos. Custo: uma passada de
+quad. `renderer.autoClear = false`.
+
+O valor do rastro é **normalizado para 60 fps** (`1 - (1-fade)^(step*60)`), então
+a 30 ou 144 Hz a memória visual é a mesma.
+
+### 6. Gesto é métrica contínua, nunca classificação
 
 Não existe `if (isFist)`. Existe `openness: 0..1`.
 
@@ -106,76 +137,66 @@ Não existe `if (isFist)`. Existe `openness: 0..1`.
   distância pulso→base do dedo médio. A divisão é o que torna a métrica
   invariante à distância da câmera e ao tamanho da mão.
 - **pinça** = polegar↔indicador na mesma normalização.
-- **dispersão** = ângulo entre as pontas em torno do centro.
-- **profundidade** = estimada pelo tamanho aparente da mão (mão maior = mais
-  perto). Volta a virar `z` no mundo.
+- **dispersão** = arco angular das pontas em torno da palma.
+- **profundidade** = estimada pelo tamanho aparente da mão.
 - **velocidade** = derivada da posição **já filtrada** — derivar o sinal cru
-  produz ruído amplificado.
+  amplifica o ruído.
 
-A classificação acontece só na legenda da tela. Nunca no motor.
+A classificação só existe na legenda da tela. Nunca no motor.
 
-### 4. One Euro Filter, não média móvel
+### 7. One Euro Filter, não média móvel
 
-Landmarks do MediaPipe vibram 1–2px mesmo com a mão parada. Média móvel resolve
-o tremor ao custo de atrasar justamente o movimento rápido que você quer sentir.
+Landmarks vibram 1–2px com a mão parada. Média móvel resolve o tremor ao custo
+de atrasar justamente o movimento rápido que você quer sentir. O One Euro adapta
+a frequência de corte à velocidade do sinal: parado filtra agressivo, em
+movimento quase não filtra. É a diferença entre "instrumento" e "sensor barato".
 
-O One Euro adapta a frequência de corte à velocidade do sinal: parado, filtra
-agressivamente; em movimento, quase não filtra. É a diferença entre "instrumento"
-e "sensor barato". Todas as posições e escalares passam por ele.
+### 8. A mão não colapsa o campo quando sai do quadro
 
-### 5. Transições por interpolação exponencial, não por animação
+Se `hand.detected` for falso, o atrator permanece na última posição conhecida. Um
+campo que morre quando você baixa a mão quebra a metáfora de campo de energia —
+ele deve continuar existindo sem você.
 
-`ForceField.update()` aproxima cada parâmetro do alvo com
-`lerp(a, b, 1 - exp(-dt/tau))`. Nunca há salto, independentemente de onde o alvo
-estiver, e a constante de tempo é independente de framerate — o comportamento é
-o mesmo a 30 e a 120fps. É por isso que trocar de modo não "corta".
+### 9. Áudio sempre por rampa
 
-### 6. A mão não colapsa o campo quando sai do quadro
-
-Se `hand.detected` for falso, o atrator permanece na última posição conhecida e
-o sistema continua vivo. Um campo que morre quando você baixa a mão quebra a
-metáfora de campo de energia — ele deve continuar existindo sem você.
-
-### 7. Áudio sempre por rampa
-
-Nenhum `setValueAtTime` em parâmetro audível. Tudo `setTargetAtTime` com
+Nenhum `setValueAtTime` em parâmetro audível: tudo `setTargetAtTime` com
 constante ≥ 0,25s, mais um `DynamicsCompressor` no fim da cadeia. O drone é
-A2/A3/E4 com detune lento: o batimento entre as vozes é o que faz o som parecer
-vivo, não um LFO explícito.
+A2/A3/E4 com detune lento — o batimento entre as vozes é o que faz o som parecer
+vivo, não um LFO explícito. `setVolume` clampa o master em 0.35.
+
+---
+
+## Ajuste rápido
+
+| Quero | Onde |
+| --- | --- |
+| campo maior/menor | `ANCHOR_STIFFNESS` e o raio da semente em `ParticleEngine` |
+| núcleo mais/menos luminoso | `DIFFUSION_BASE` e `ENERGY_FLOOR` |
+| partículas mais grossas | `BASE_POINT_SIZE` em `VisualEngine` |
+| giro dos braços | `uSpiral` em `VisualEngine` |
+| forma por modo | `src/state/modes.ts` |
+| timbre | `src/audio/AudioEngine.ts` |
 
 ---
 
 ## Privacidade
 
 `getUserMedia` → `<video>` local → MediaPipe em WebAssembly local. Nenhum frame,
-landmark ou métrica é transmitido. O botão `câmera` no painel encerra as tracks
-(`track.stop()`) imediatamente, e a experiência continua pelo ponteiro.
-
----
-
-## Estendendo
-
-**Novo modo:** adicione um objeto em `MODES` (`src/state/modes.ts`). Nada mais.
-
-**Nova força:** um termo no laço de `ParticleEngine.step()` lendo um ganho que o
-`ForceField` publica. Mantenha os ganhos em variáveis locais antes do laço.
-
-**Nova métrica de gesto:** calcule em `GestureAnalyzer`, adicione a `HandSample`
-em `types.ts`, consuma onde precisar. O TypeScript aponta todos os consumidores.
-
-**Outro som:** `AudioEngine` é a única coisa que conhece Web Audio. Trocar por
-AudioWorklet não afeta nada acima dele.
+landmark ou métrica é transmitido. O botão `câmera` encerra as tracks
+(`track.stop()`) imediatamente e a experiência continua pelo ponteiro.
 
 ---
 
 ## Limites conhecidos
 
-- MediaPipe roda a ~30Hz no thread principal; a 60fps o gesto chega com um
-  frame de defasagem. É imperceptível com o filtro, mas é o teto de
+- MediaPipe roda a ~30 Hz no thread principal; a 60 fps o gesto chega com um
+  quadro de defasagem. Imperceptível com o filtro, mas é o teto de
   responsividade.
-- O modelo (`hand_landmarker.task`, ~7MB) vem do CDN na primeira execução.
-  Use `npm run assets` para uso offline.
-- Uma mão por padrão. Duas mãos são detectadas e misturadas; a interpretação
-  de gestos independentes por mão ainda não existe.
-- Câmera frontal espelhada. Webcams externas com orientação estranha podem
-  exigir ajuste do sinal de `x` em `GestureAnalyzer`.
+- A física custa ~5 ms por quadro com 11 mil partículas numa GPU integrada
+  (Intel UHD 617). O render é barato; o gargalo é o laço da CPU.
+- O modelo (`hand_landmarker.task`, ~7 MB) vem do CDN na primeira execução. Use
+  `npm run assets` para uso offline.
+- Duas mãos são detectadas e misturadas num único centroide; interpretação
+  independente por mão ainda não existe.
+- O rastro acumula em float 8-bit no framebuffer: exposições muito longas
+  mostram banding sutil no azul.

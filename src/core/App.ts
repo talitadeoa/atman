@@ -44,6 +44,8 @@ export class App {
   private mode: ModeId = 'convergence';
   private hand: HandSample;
   private useCamera = false;
+  /** o fallback por ponteiro está ativo (a câmera não está) */
+  private virtualActive = false;
   private paused = false;
   private started = false;
 
@@ -89,7 +91,9 @@ export class App {
     this.ui.onTogglePause = () => this.togglePause();
     this.ui.onToggleMute = () => this.toggleMute();
     this.ui.onToggleCamera = () => void this.toggleCamera();
-    this.ui.onFullscreen = () => this.toggleFullscreen();
+    this.ui.onFullscreen = () => {
+      this.toggleFullscreen();
+    };
   }
 
   private async start(): Promise<void> {
@@ -109,6 +113,7 @@ export class App {
     } catch {
       this.useCamera = false;
       this.virtualHand.attach();
+      this.virtualActive = true;
       this.ui.setStatus({
         state: 'virtual',
         message: 'ponteiro',
@@ -191,7 +196,7 @@ export class App {
       if (this.useCamera) {
         this.tracker.detect(now);
         this.hand = this.analyzer.update(this.tracker.landmarks, raw, window.innerWidth / window.innerHeight);
-      } else if (this.virtualHand.attached) {
+      } else if (this.virtualActive) {
         this.hand = this.virtualHand.update(raw);
       }
 
@@ -210,6 +215,8 @@ export class App {
     this.visual.render(raw, {
       breath: this.breathing.value,
       activity: this.activity,
+      compression: this.field.compression,
+      swirl: this.field.swirl,
       hand: this.hand,
       paused: this.paused,
     });
@@ -235,7 +242,7 @@ export class App {
   }
 
   private handLabel(): string {
-    if (!this.useCamera && this.virtualHand.attached) return 'ponteiro';
+    if (!this.useCamera && this.virtualActive) return 'ponteiro';
     if (!this.hand.detected) return 'sem mão';
     if (this.hand.openness > 0.66) return 'mão aberta';
     if (this.hand.openness < 0.34) return 'punho';
@@ -259,6 +266,7 @@ export class App {
       this.tracker.stop();
       this.useCamera = false;
       this.virtualHand.attach();
+      this.virtualActive = true;
       this.ui.setStatus({ state: 'virtual', message: 'ponteiro', fps: 0, hands: 0 });
       return true;
     }
@@ -267,10 +275,12 @@ export class App {
     try {
       await this.tracker.start();
       this.virtualHand.detach();
+      this.virtualActive = false;
       this.useCamera = true;
       return true;
     } catch {
       this.virtualHand.attach();
+      this.virtualActive = true;
       return false;
     }
   }
@@ -299,6 +309,7 @@ export class App {
     cancelAnimationFrame(this.raf);
     this.tracker.dispose();
     this.virtualHand.detach();
+    this.virtualActive = false;
     this.audio.dispose();
     this.visual.dispose();
   }
