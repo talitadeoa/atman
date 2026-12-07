@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#03040a" />
+    <meta name="description" content="ATMAN — campo de partículas generativo controlado por gestos e respiração." />
+    <title>ATMAN</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <video id="cam" playsinline muted autoplay aria-hidden="true"></video>
+
+    <!-- Entrada: única tela com texto. Sai de cena para sempre depois do clique. -->
+    <div id="veil">
+      <div class="veil-inner">
+        <h1>ATMAN</h1>
+        <p class="sub">campo de partículas · gesto · respiração</p>
+        <button id="enter" type="button">entrar</button>
+        <p class="note">
+          a webcam é processada localmente no seu navegador.<br />
+          nenhuma imagem sai deste dispositivo.
+        </p>
+      </div>
+    </div>
+
+    <!-- Indicador de estado da mão: um ponto que abre e fecha junto com você. -->
+    <div id="hud" aria-live="polite">
+      <span id="dot" aria-hidden="true"></span>
+      <span id="hud-text">aguardando</span>
+    </div>
+
+    <p id="hint">abra a mão · feche a mão · mova devagar</p>
+
+    <button id="gear" type="button" aria-label="ajustes" aria-expanded="false">···</button>
+
+    <aside id="panel" aria-hidden="true" aria-label="ajustes">
+      <header class="panel-head">
+        <span class="label">ajustes</span>
+        <button id="close-panel" type="button" aria-label="fechar">×</button>
+      </header>
+
+      <div class="group modes" role="group" aria-label="modos de experiência">
+        <button class="mode" type="button" data-mode="convergence">
+          <em>01</em><span>Convergência</span>
+        </button>
+        <button class="mode" type="button" data-mode="expansion">
+          <em>02</em><span>Expansão</span>
+        </button>
+        <button class="mode" type="button" data-mode="equilibrium">
+          <em>03</em><span>Equilíbrio</span>
+        </button>
+      </div>
+
+      <div class="group">
+        <label class="row" for="s-intensity">
+          <span>intensidade</span>
+          <input id="s-intensity" type="range" min="0.3" max="2.4" step="0.01" value="1" />
+        </label>
+        <label class="row" for="s-sensitivity">
+          <span>sensibilidade</span>
+          <input id="s-sensitivity" type="range" min="0.5" max="2" step="0.01" value="1" />
+        </label>
+        <label class="row" for="s-speed">
+          <span>velocidade</span>
+          <input id="s-speed" type="range" min="0.2" max="1.6" step="0.01" value="1" />
+        </label>
+        <label class="row" for="s-trail">
+          <span>rastro</span>
+          <input id="s-trail" type="range" min="0" max="1" step="0.01" value="0.9" />
+        </label>
+        <label class="row" for="s-particles">
+          <span>partículas</span>
+          <input id="s-particles" type="range" min="2000" max="60000" step="500" value="18000" />
+        </label>
+        <label class="row" for="s-volume">
+          <span>volume</span>
+          <input id="s-volume" type="range" min="0" max="1" step="0.01" value="0.35" />
+        </label>
+      </div>
+
+      <div class="group toggles">
+        <button id="t-pause" type="button">pausar</button>
+        <button id="t-mute" type="button">som</button>
+        <button id="t-cam" type="button">câmera</button>
+        <button id="t-full" type="button">tela cheia</button>
+      </div>
+
+      <footer class="panel-foot">
+        <span id="fps">—</span>
+        <span>·</span>
+        <span id="tracker-state">inativo</span>
+      </footer>
+    </aside>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
